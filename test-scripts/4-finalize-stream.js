@@ -7,7 +7,7 @@
 const axios = require('axios');
 require('dotenv').config();
 
-const API_BASE = 'http://localhost:3000/api';
+const API_BASE = 'http://127.0.0.1:3000/api';
 const API_KEY = process.env.API_KEY;
 
 const channelId = process.argv[2];

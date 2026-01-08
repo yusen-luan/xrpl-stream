@@ -7,7 +7,7 @@
 const axios = require('axios');
 require('dotenv').config();
 
-const API_BASE = 'http://localhost:3000/api';
+const API_BASE = 'http://127.0.0.1:3000/api';
 const API_KEY = process.env.API_KEY;
 
 // Get from command line argument or use default
@@ -61,6 +61,7 @@ async function testStartStreaming() {
       {
         channelId: channelId,
         publicKey: senderWallet.publicKey,
+        ratePerSecond: '10000', // Same rate as sender
         role: 'receiver'
       },
       {

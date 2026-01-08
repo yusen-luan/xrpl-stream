@@ -7,10 +7,14 @@ A general-purpose streaming payment system built on the XRP Ledger (XRPL) using 
 - **Zero-Fee Streaming**: Off-chain payment streams with no transaction fees
 - **Real-Time Payments**: Micropayments per second using cryptographic signatures
 - **Secure**: Built on XRPL's payment channel technology
+- **Agent-Based Architecture**: High-level agents that can send and receive simultaneously
+- **Service Contracts**: Built-in marketplace for service discovery and automatic subscriptions
 - **Auto-Reconnect**: Resilient connection management with automatic reconnection
 - **RESTful API**: Easy-to-use HTTP endpoints for integration
 - **Flexible Rates**: Configurable payment rates and streaming durations
-- **Local State Management**: Track channel state with built-in storage
+- **Persistent Storage**: Supabase PostgreSQL for reliable data management
+- **Scalable**: Cloud database with automatic backups and replication
+- **Event-Driven**: Real-time event notifications for monitoring and integration
 
 ## 📁 Project Structure
 
@@ -22,9 +26,11 @@ xrpl-streaming-payments/
 │   └── claimChannel.js    # Finalize and close channels
 ├── src/
 │   ├── core/              # Streaming engine
+│   │   ├── agent.js       # High-level agent (sender/receiver)
+│   │   ├── contract.js    # Service contracts & marketplace
 │   │   ├── signer.js      # Off-chain claim signing (sender)
 │   │   ├── validator.js   # Claim validation (receiver)
-│   │   └── channelStore.js # Local state management
+│   │   └── channelStore.js # Supabase PostgreSQL storage
 │   ├── api/
 │   │   ├── streamRoutes.js # API endpoints
 │   │   └── middleware.js   # Auth and validation
@@ -57,20 +63,34 @@ cd xrpl-streaming-payments
 npm install
 ```
 
-3. Configure environment variables:
+3. Set up Supabase Database:
+
+This project uses **Supabase PostgreSQL** for persistent storage of channel state and claim history.
+
+**Create a Supabase project:**
+- Visit [supabase.com](https://supabase.com) and create a new project
+- Go to **Settings** → **API** and copy your credentials
+- Run the database migration from `migrations/001_initial_schema.sql` in the Supabase SQL Editor
+
+See [migrations/README.md](migrations/README.md) for detailed setup instructions.
+
+4. Configure environment variables:
 ```bash
 cp .env.example .env
 ```
 
 Edit `.env` and configure:
+- `SUPABASE_URL`: Your Supabase project URL
+- `SUPABASE_ANON_KEY`: Your Supabase anon/public key
+- `SUPABASE_SERVICE_ROLE_KEY`: Your Supabase service role key (keep secret!)
 - `XRPL_NETWORK`: Choose `testnet` (default), `devnet`, or `mainnet`
-- `API_KEY`: Set a secure API key for authentication
+- `API_KEY`: Set a secure API key for authentication (optional)
 - `PORT`: API server port (default: 3000)
 
 4. Get test credentials:
    - Visit [XRPL Testnet Faucet](https://xrpl.org/xrp-testnet-faucet.html)
    - Generate sender and receiver wallets
-   - Save the seeds in `.env` (for testing only!)
+   - Save the seeds securely (never commit to version control!)
 
 ### Running the Server
 
@@ -86,7 +106,51 @@ npm start
 
 The API will be available at `http://localhost:3000`
 
-## 📖 Usage Guide
+## 🤖 Using Agents (Recommended)
+
+The **Agent** class provides a high-level interface for managing payment channels. Agents can act as senders, receivers, or both simultaneously.
+
+### Quick Start with Agents
+
+```javascript
+const { Agent } = require('./src/core/agent');
+const xrpl = require('xrpl');
+
+// Create wallets
+const senderWallet = xrpl.Wallet.fromSeed('sSenderSeed');
+const receiverWallet = xrpl.Wallet.fromSeed('sReceiverSeed');
+
+// Initialize agents
+const sender = new Agent(senderWallet);
+const receiver = new Agent(receiverWallet);
+
+// Sender creates a channel
+const channel = await sender.createChannelWithPeer(
+  receiverWallet.address,
+  '100000000' // 100 XRP
+);
+
+// Receiver registers the channel
+await receiver.registerChannelFromPeer(
+  channel.channelId,
+  senderWallet.publicKey
+);
+
+// Start streaming
+sender.startStreaming(channel.channelId, { ratePerSecond: '1000' });
+receiver.startReceiving(channel.channelId);
+
+// Generate and validate claims
+const claim = sender.generateClaim(channel.channelId);
+await receiver.validateClaim(channel.channelId, claim);
+
+// Finalize on-chain
+await receiver.finalizeClaim(channel.channelId);
+```
+
+See [examples/README.md](examples/README.md) for detailed examples including peer-to-peer scenarios.
+
+## 📖 Usage Guide (REST API)
 
 ### 1. Create a Payment Channel
 

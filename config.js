@@ -70,6 +70,13 @@ module.exports = {
     maxClaimHistory: 1000,
   },
   
+  // Supabase Configuration
+  supabase: {
+    url: process.env.SUPABASE_URL,
+    anonKey: process.env.SUPABASE_ANON_KEY,
+    serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  },
+  
   // Rate Limiting
   rateLimit: {
     windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS) || 60000, // 1 minute
@@ -126,6 +133,13 @@ module.exports = {
     autoFinalization: process.env.ENABLE_AUTO_FINALIZATION === 'true',
     webhooks: process.env.ENABLE_WEBHOOKS === 'true',
     analytics: process.env.ENABLE_ANALYTICS === 'true',
+  },
+  
+  // Supabase Configuration
+  supabase: {
+    url: process.env.SUPABASE_URL,
+    anonKey: process.env.SUPABASE_ANON_KEY,
+    serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
   },
 };
 

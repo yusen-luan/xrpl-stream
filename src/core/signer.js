@@ -20,17 +20,8 @@ const { encode, decode } = require('ripple-binary-codec');
  */
 function signClaim(wallet, channelId, amount) {
   try {
-    // Create the claim object that needs to be signed
-    // Format: CLM\0 + channel_id + amount_in_drops (in hex)
-    const channelIdHex = channelId;
-    const amountHex = BigInt(amount).toString(16).toUpperCase().padStart(16, '0');
-    
-    // Construct the claim message
-    const claimMessage = 'CLM\0' + channelIdHex + amountHex;
-    const claimHex = Buffer.from(claimMessage).toString('hex').toUpperCase();
-    
-    // Sign the claim with the wallet's private key
-    const signature = wallet.sign(claimHex);
+    // Use xrpl's native payment channel claim signing
+    const signature = xrpl.signPaymentChannelClaim(channelId, amount, wallet.privateKey);
     
     console.log(`✓ Claim signed: ${parseInt(amount) / 1000000} XRP`);
     

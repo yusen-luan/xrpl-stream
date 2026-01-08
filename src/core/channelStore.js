@@ -1,84 +1,75 @@
 /**
  * channelStore.js
- * Local database/cache logic for tracking payment channel state
+ * Supabase PostgreSQL storage for tracking payment channel state
  * 
  * Since streaming happens off-chain, we need to track the highest signed
- * amount received so far and other channel metadata locally.
+ * amount received so far and other channel metadata in a database.
+ * 
+ * Database Schema:
+ * 
+ * Table: channels
+ * - channel_id (text, primary key)
+ * - last_valid_amount (text, default '0')
+ * - last_finalized_amount (text, default '0')
+ * - created_at (timestamptz)
+ * - last_modified (timestamptz)
+ * - last_update_time (bigint)
+ * - last_finalization_time (bigint)
+ * - metadata (jsonb)
+ * 
+ * Table: claim_history
+ * - id (bigserial, primary key)
+ * - channel_id (text, foreign key)
+ * - amount (text)
+ * - signature (text)
+ * - public_key (text)
+ * - signer (text)
+ * - timestamp (bigint)
+ * - created_at (timestamptz)
  */
 
-const fs = require('fs').promises;
-const path = require('path');
+const { createClient } = require('@supabase/supabase-js');
+const config = require('../../config');
 
 /**
- * In-memory storage with file persistence
- * For production, consider using Redis, SQLite, or PostgreSQL
+ * Supabase PostgreSQL storage for payment channels
  */
 class ChannelStore {
-  constructor(storePath = './data/channels.json') {
-    this.storePath = storePath;
-    this.channels = new Map();
-    this.claimHistory = new Map();
+  constructor() {
+    this.supabase = null;
     this.initialized = false;
   }
   
   /**
-   * Initialize the store (load from disk if exists)
+   * Initialize the Supabase client
    */
   async initialize() {
     if (this.initialized) return;
     
     try {
-      // Ensure data directory exists
-      const dir = path.dirname(this.storePath);
-      await fs.mkdir(dir, { recursive: true });
+      const supabaseUrl = config.supabase.url;
+      const supabaseKey = config.supabase.serviceRoleKey || config.supabase.anonKey;
       
-      // Load existing data if available
-      try {
-        const data = await fs.readFile(this.storePath, 'utf8');
-        const parsed = JSON.parse(data);
-        
-        // Restore channels
-        if (parsed.channels) {
-          this.channels = new Map(Object.entries(parsed.channels));
-        }
-        
-        // Restore claim history
-        if (parsed.claimHistory) {
-          this.claimHistory = new Map(
-            Object.entries(parsed.claimHistory).map(([k, v]) => [k, v || []])
-          );
-        }
-        
-        console.log(`✓ Loaded ${this.channels.size} channels from storage`);
-      } catch (err) {
-        if (err.code !== 'ENOENT') {
-          console.error('Error loading channel store:', err);
-        }
-        // File doesn't exist yet, start fresh
-        console.log('✓ Initialized new channel store');
+      if (!supabaseUrl || !supabaseKey) {
+        throw new Error('Supabase URL and key must be configured in environment variables');
+      }
+      
+      this.supabase = createClient(supabaseUrl, supabaseKey);
+      
+      // Test connection by checking if tables exist
+      const { data, error } = await this.supabase
+        .from('channels')
+        .select('count')
+        .limit(1);
+      
+      if (error && error.code !== 'PGRST116') { // PGRST116 = no rows returned, which is fine
+        console.warn('⚠️  Database connection issue:', error.message);
       }
       
       this.initialized = true;
+      console.log('✓ Connected to Supabase PostgreSQL');
     } catch (error) {
-      console.error('Error initializing channel store:', error);
-      throw error;
-    }
-  }
-  
-  /**
-   * Persist current state to disk
-   */
-  async persist() {
-    try {
-      const data = {
-        channels: Object.fromEntries(this.channels),
-        claimHistory: Object.fromEntries(this.claimHistory),
-        lastUpdated: new Date().toISOString(),
-      };
-      
-      await fs.writeFile(this.storePath, JSON.stringify(data, null, 2), 'utf8');
-    } catch (error) {
-      console.error('Error persisting channel store:', error);
+      console.error('Error initializing Supabase store:', error);
       throw error;
     }
   }
@@ -89,18 +80,26 @@ class ChannelStore {
   async updateChannel(channelId, data) {
     await this.initialize();
     
-    const existing = this.channels.get(channelId) || {};
-    const updated = {
-      ...existing,
-      ...data,
-      channelId,
-      lastModified: Date.now(),
+    const now = Date.now();
+    const updateData = {
+      channel_id: channelId,
+      last_modified: new Date().toISOString(),
+      last_update_time: now,
+      ...this._convertToSnakeCase(data),
     };
     
-    this.channels.set(channelId, updated);
-    await this.persist();
+    const { data: result, error } = await this.supabase
+      .from('channels')
+      .upsert(updateData, { onConflict: 'channel_id' })
+      .select()
+      .single();
     
-    return updated;
+    if (error) {
+      console.error('Error updating channel:', error);
+      throw error;
+    }
+    
+    return this._convertToCamelCase(result);
   }
   
   /**
@@ -108,7 +107,22 @@ class ChannelStore {
    */
   async getChannelData(channelId) {
     await this.initialize();
-    return this.channels.get(channelId) || null;
+    
+    const { data, error } = await this.supabase
+      .from('channels')
+      .select('*')
+      .eq('channel_id', channelId)
+      .single();
+    
+    if (error) {
+      if (error.code === 'PGRST116') { // No rows returned
+        return null;
+      }
+      console.error('Error getting channel data:', error);
+      throw error;
+    }
+    
+    return data ? this._convertToCamelCase(data) : null;
   }
   
   /**
@@ -116,7 +130,18 @@ class ChannelStore {
    */
   async getAllChannels() {
     await this.initialize();
-    return Array.from(this.channels.values());
+    
+    const { data, error } = await this.supabase
+      .from('channels')
+      .select('*')
+      .order('created_at', { ascending: false });
+    
+    if (error) {
+      console.error('Error getting all channels:', error);
+      throw error;
+    }
+    
+    return data.map(channel => this._convertToCamelCase(channel));
   }
   
   /**
@@ -124,9 +149,23 @@ class ChannelStore {
    */
   async deleteChannel(channelId) {
     await this.initialize();
-    this.channels.delete(channelId);
-    this.claimHistory.delete(channelId);
-    await this.persist();
+    
+    // Delete claim history first (foreign key constraint)
+    await this.supabase
+      .from('claim_history')
+      .delete()
+      .eq('channel_id', channelId);
+    
+    // Delete channel
+    const { error } = await this.supabase
+      .from('channels')
+      .delete()
+      .eq('channel_id', channelId);
+    
+    if (error) {
+      console.error('Error deleting channel:', error);
+      throw error;
+    }
   }
   
   /**
@@ -134,8 +173,18 @@ class ChannelStore {
    */
   async getLastValidAmount(channelId) {
     await this.initialize();
-    const channel = this.channels.get(channelId);
-    return channel?.lastValidAmount || '0';
+    
+    const { data, error } = await this.supabase
+      .from('channels')
+      .select('last_valid_amount')
+      .eq('channel_id', channelId)
+      .single();
+    
+    if (error || !data) {
+      return '0';
+    }
+    
+    return data.last_valid_amount || '0';
   }
   
   /**
@@ -143,8 +192,18 @@ class ChannelStore {
    */
   async getLastFinalizedAmount(channelId) {
     await this.initialize();
-    const channel = this.channels.get(channelId);
-    return channel?.lastFinalizedAmount || '0';
+    
+    const { data, error } = await this.supabase
+      .from('channels')
+      .select('last_finalized_amount')
+      .eq('channel_id', channelId)
+      .single();
+    
+    if (error || !data) {
+      return '0';
+    }
+    
+    return data.last_finalized_amount || '0';
   }
   
   /**
@@ -153,14 +212,24 @@ class ChannelStore {
   async updateFinalizedAmount(channelId, amount) {
     await this.initialize();
     
-    const channel = this.channels.get(channelId) || {};
-    channel.lastFinalizedAmount = amount;
-    channel.lastFinalizationTime = Date.now();
+    const now = Date.now();
+    const { data, error } = await this.supabase
+      .from('channels')
+      .update({
+        last_finalized_amount: amount,
+        last_finalization_time: now,
+        last_modified: new Date().toISOString(),
+      })
+      .eq('channel_id', channelId)
+      .select()
+      .single();
     
-    this.channels.set(channelId, channel);
-    await this.persist();
+    if (error) {
+      console.error('Error updating finalized amount:', error);
+      throw error;
+    }
     
-    return channel;
+    return this._convertToCamelCase(data);
   }
   
   /**
@@ -169,19 +238,50 @@ class ChannelStore {
   async addClaimToHistory(channelId, claim) {
     await this.initialize();
     
-    const history = this.claimHistory.get(channelId) || [];
-    history.push({
-      ...claim,
-      timestamp: Date.now(),
-    });
+    const claimRecord = {
+      channel_id: channelId,
+      amount: claim.amount,
+      signature: claim.signature,
+      public_key: claim.publicKey,
+      signer: claim.signer,
+      timestamp: claim.timestamp || Date.now(),
+      created_at: new Date().toISOString(),
+    };
     
-    // Keep only last 1000 claims per channel to prevent memory issues
-    if (history.length > 1000) {
-      history.shift();
+    const { error } = await this.supabase
+      .from('claim_history')
+      .insert(claimRecord);
+    
+    if (error) {
+      console.error('Error adding claim to history:', error);
+      throw error;
     }
     
-    this.claimHistory.set(channelId, history);
-    await this.persist();
+    // Clean up old claims if exceeding limit
+    await this._pruneClaimHistory(channelId, 1000);
+  }
+  
+  /**
+   * Prune old claim history to keep only recent N claims
+   */
+  async _pruneClaimHistory(channelId, maxClaims) {
+    const { data, error } = await this.supabase
+      .from('claim_history')
+      .select('id')
+      .eq('channel_id', channelId)
+      .order('timestamp', { ascending: false })
+      .range(maxClaims, maxClaims + 1000);
+    
+    if (error || !data || data.length === 0) {
+      return;
+    }
+    
+    const idsToDelete = data.map(row => row.id);
+    
+    await this.supabase
+      .from('claim_history')
+      .delete()
+      .in('id', idsToDelete);
   }
   
   /**
@@ -190,10 +290,21 @@ class ChannelStore {
   async getRecentClaims(channelId, timeWindowMs = 60000) {
     await this.initialize();
     
-    const history = this.claimHistory.get(channelId) || [];
     const cutoff = Date.now() - timeWindowMs;
     
-    return history.filter(claim => claim.timestamp >= cutoff);
+    const { data, error } = await this.supabase
+      .from('claim_history')
+      .select('*')
+      .eq('channel_id', channelId)
+      .gte('timestamp', cutoff)
+      .order('timestamp', { ascending: false });
+    
+    if (error) {
+      console.error('Error getting recent claims:', error);
+      return [];
+    }
+    
+    return data.map(claim => this._convertToCamelCase(claim));
   }
   
   /**
@@ -201,7 +312,20 @@ class ChannelStore {
    */
   async getClaimHistory(channelId) {
     await this.initialize();
-    return this.claimHistory.get(channelId) || [];
+    
+    const { data, error } = await this.supabase
+      .from('claim_history')
+      .select('*')
+      .eq('channel_id', channelId)
+      .order('timestamp', { ascending: false })
+      .limit(1000);
+    
+    if (error) {
+      console.error('Error getting claim history:', error);
+      return [];
+    }
+    
+    return data.map(claim => this._convertToCamelCase(claim));
   }
   
   /**
@@ -210,29 +334,37 @@ class ChannelStore {
   async getChannelStats(channelId) {
     await this.initialize();
     
-    const channel = this.channels.get(channelId);
-    const history = this.claimHistory.get(channelId) || [];
+    const { data: channel, error: channelError } = await this.supabase
+      .from('channels')
+      .select('*')
+      .eq('channel_id', channelId)
+      .single();
     
-    if (!channel) {
+    if (channelError || !channel) {
       return null;
     }
     
-    const lastValid = BigInt(channel.lastValidAmount || '0');
-    const lastFinalized = BigInt(channel.lastFinalizedAmount || '0');
+    const { count } = await this.supabase
+      .from('claim_history')
+      .select('*', { count: 'exact', head: true })
+      .eq('channel_id', channelId);
+    
+    const lastValid = BigInt(channel.last_valid_amount || '0');
+    const lastFinalized = BigInt(channel.last_finalized_amount || '0');
     const unclaimed = lastValid - lastFinalized;
     
     return {
-      channelId,
-      lastValidAmount: channel.lastValidAmount,
+      channelId: channel.channel_id,
+      lastValidAmount: channel.last_valid_amount,
       lastValidXRP: Number(lastValid) / 1000000,
-      lastFinalizedAmount: channel.lastFinalizedAmount,
+      lastFinalizedAmount: channel.last_finalized_amount,
       lastFinalizedXRP: Number(lastFinalized) / 1000000,
       unclaimedAmount: unclaimed.toString(),
       unclaimedXRP: Number(unclaimed) / 1000000,
-      totalClaims: history.length,
-      lastUpdateTime: channel.lastUpdateTime,
-      lastFinalizationTime: channel.lastFinalizationTime,
-      createdAt: channel.createdAt,
+      totalClaims: count || 0,
+      lastUpdateTime: channel.last_update_time,
+      lastFinalizationTime: channel.last_finalization_time,
+      createdAt: new Date(channel.created_at).getTime(),
     };
   }
   
@@ -243,20 +375,28 @@ class ChannelStore {
     await this.initialize();
     
     const channelData = {
-      channelId,
-      lastValidAmount: '0',
-      lastFinalizedAmount: '0',
-      createdAt: Date.now(),
-      ...metadata,
+      channel_id: channelId,
+      last_valid_amount: '0',
+      last_finalized_amount: '0',
+      created_at: new Date().toISOString(),
+      last_modified: new Date().toISOString(),
+      metadata: metadata,
     };
     
-    this.channels.set(channelId, channelData);
-    this.claimHistory.set(channelId, []);
-    await this.persist();
+    const { data, error } = await this.supabase
+      .from('channels')
+      .upsert(channelData, { onConflict: 'channel_id' })
+      .select()
+      .single();
     
-    console.log(`✓ Initialized channel ${channelId} in store`);
+    if (error) {
+      console.error('Error initializing channel:', error);
+      throw error;
+    }
     
-    return channelData;
+    console.log(`✓ Initialized channel ${channelId} in database`);
+    
+    return this._convertToCamelCase(data);
   }
   
   /**
@@ -264,17 +404,50 @@ class ChannelStore {
    */
   async hasChannel(channelId) {
     await this.initialize();
-    return this.channels.has(channelId);
+    
+    const { data, error } = await this.supabase
+      .from('channels')
+      .select('channel_id')
+      .eq('channel_id', channelId)
+      .single();
+    
+    return !error && data !== null;
   }
   
   /**
    * Clear all data (use with caution!)
    */
   async clearAll() {
-    this.channels.clear();
-    this.claimHistory.clear();
-    await this.persist();
-    console.log('✓ Cleared all channel data');
+    await this.initialize();
+    
+    await this.supabase.from('claim_history').delete().neq('id', 0);
+    await this.supabase.from('channels').delete().neq('channel_id', '');
+    
+    console.log('✓ Cleared all channel data from database');
+  }
+  
+  /**
+   * Convert snake_case database fields to camelCase
+   */
+  _convertToCamelCase(obj) {
+    const converted = {};
+    for (const [key, value] of Object.entries(obj)) {
+      const camelKey = key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
+      converted[camelKey] = value;
+    }
+    return converted;
+  }
+  
+  /**
+   * Convert camelCase fields to snake_case for database
+   */
+  _convertToSnakeCase(obj) {
+    const converted = {};
+    for (const [key, value] of Object.entries(obj)) {
+      const snakeKey = key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`);
+      converted[snakeKey] = value;
+    }
+    return converted;
   }
 }
 

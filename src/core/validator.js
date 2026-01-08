@@ -24,13 +24,8 @@ async function validateClaim(channelId, amount, signature, publicKey, channelInf
     console.log(`Validating claim for channel ${channelId}...`);
     console.log(`  Amount: ${parseInt(amount) / 1000000} XRP`);
     
-    // 1. Verify the signature is cryptographically valid
-    const channelIdHex = channelId;
-    const amountHex = BigInt(amount).toString(16).toUpperCase().padStart(16, '0');
-    const claimMessage = 'CLM\0' + channelIdHex + amountHex;
-    const claimHex = Buffer.from(claimMessage).toString('hex').toUpperCase();
-    
-    const signatureValid = xrpl.verifySignature(claimHex, signature, publicKey);
+    // 1. Verify the signature is cryptographically valid using xrpl's native function
+    const signatureValid = xrpl.verifyPaymentChannelClaim(channelId, amount, signature, publicKey);
     
     if (!signatureValid) {
       return {
@@ -130,7 +125,6 @@ async function validateAndStoreClaim(channelId, amount, signature, publicKey, ch
     lastValidAmount: amount,
     lastSignature: signature,
     lastUpdateTime: Date.now(),
-    publicKey,
   });
   
   console.log('✓ Valid claim stored');

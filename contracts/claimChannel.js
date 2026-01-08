@@ -45,10 +45,43 @@ async function claimChannel(receiverWallet, channelId, amount, signature, public
       PublicKey: publicKey,
     };
     
-    // Submit and wait for validation
+    // Submit and wait for validation with extended ledger range
     const prepared = await client.autofill(claimTx);
+    // Extend LastLedgerSequence significantly for slow testnets
+    prepared.LastLedgerSequence = prepared.LastLedgerSequence + 20;
+    
     const signed = receiverWallet.sign(prepared);
-    const result = await client.submitAndWait(signed.tx_blob);
+    
+    // Use submit instead of submitAndWait for better reliability on testnet
+    const submitResult = await client.submit(signed.tx_blob);
+    const txHash = submitResult.result.tx_json.hash;
+    
+    console.log(`✓ Transaction submitted: ${txHash}`);
+    console.log('  Waiting for validation...');
+    
+    // Poll for transaction validation with retries
+    let result;
+    for (let i = 0; i < 10; i++) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      
+      try {
+        result = await client.request({
+          command: 'tx',
+          transaction: txHash,
+        });
+        
+        if (result.result?.meta) {
+          break; // Transaction found and validated
+        }
+      } catch (error) {
+        if (i === 9) throw new Error(`Transaction ${txHash} not found after 10 attempts`);
+        // Continue polling
+      }
+    }
+    
+    if (!result || !result.result.meta) {
+      throw new Error(`Transaction ${txHash} was not validated in time`);
+    }
     
     if (result.result.meta.TransactionResult !== 'tesSUCCESS') {
       throw new Error(`Transaction failed: ${result.result.meta.TransactionResult}`);
